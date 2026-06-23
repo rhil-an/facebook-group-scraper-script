@@ -1,0 +1,14 @@
+# Downloaded output
+facebook_groups/
+
+# Apify dataset exports (may contain real user data)
+dataset_*.json
+testoutput.json
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.env
+venv/
+.venv/
