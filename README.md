@@ -13,7 +13,7 @@ Downloads photos from Facebook group posts using JSON data exported from the [Ap
 This tool is a two-stage pipeline:
 
 1. **Scrape** — Use Apify's cloud-based Facebook Groups Scraper to extract post data (text, images, author info, timestamps) from any public Facebook group and export it as a JSON file.
-2. **Download** — Run the included Python script (`fb_photo_downloader.py`) against that JSON file to download every photo and produce a structured metadata log on your local device.
+2. **Download** — Run the included Python script (`download.py`) against that JSON file to download every photo and produce a structured metadata log on your local device.
 
 ---
 
@@ -80,7 +80,7 @@ A minimal JSON input example (visible on the **Input** tab) looks like this:
 
 1. Click the **"Output"** tab (or **"Storage" → "Datasets"** in the left sidebar).
 2. Click **"Export"** and select **JSON** as the format.
-3. Save the file to the same directory as `fb_photo_downloader.py`.
+3. Save the file to the same directory as `download.py`.
 
 The exported file will have a name like:
 
@@ -90,6 +90,48 @@ dataset_facebook-groups-scraper_YYYY-MM-DD_HH-MM-SS-mmm.json
 
 > **What data does the JSON contain?**  
 > Each entry in the array represents one post and includes: post text, post URL, author name and ID, timestamp, like/reaction/share/comment counts, top comments, and an `attachments` array with photo URLs, thumbnails, and dimensions.
+
+### Exported JSON Schema
+
+Each item in the exported JSON array is a post object with the following fields:
+
+**Root Object**
+
+| Field | Type | Description |
+|---|---|---|
+| `facebookUrl` | String | The URL link to the Facebook group. |
+| `text` | String | The text caption or message content of the post. |
+| `attachments` | Array | Optional array containing media (photos, videos, or unavailable content notices). |
+| `user` | Object | Nested object detailing the author of the post. |
+| `likesCount` | Number | The total count of likes the post received. |
+| `commentsCount` | Number | The total count of comments on the post. |
+
+**`user` Object**
+
+| Field | Type | Description |
+|---|---|---|
+| `user.id` | String | The unique identifier string for the user account. |
+| `user.name` | String | The display name of the user. |
+| `user.profilePic` | String | The URL pointing to the user's profile picture. |
+
+**`attachments` Array Items**
+
+| Field | Type | Description |
+|---|---|---|
+| `attachments.thumbnail` | String | The URL for the media's thumbnail image. |
+| `attachments.__typename` | String | Specifies the type of media, such as `"Photo"` or `"Video"`. |
+| `attachments.__isMedia` | String | Alternative media type identifier. |
+| `attachments.id` | String | The unique identifier for the specific attachment. |
+| `attachments.url` | String | The web address linking directly to the media asset or photo set. |
+| `attachments.image` | Object | Contains image metadata including the `uri` (String), `height` (Number), and `width` (Number). |
+| `attachments.photo_image` | Object | Alternative object for image metadata. |
+| `attachments.feedback` | Object | Contains engagement rules, such as `can_viewer_comment` (Boolean) and a feedback `id` (String). |
+| `attachments.ocrText` | String | Extracted optical character recognition text (defaults to `"No photo description available."`). |
+| `attachments.is_playable` | Boolean | Indicates whether the attachment is a playable media file. |
+| `attachments.mediaset_token` | String | An identifier token used for grouped media sets or photo albums. |
+| `attachments.video_grid_render` | Object | Detailed metadata for video attachments (IDs, durations, playback settings, stream URLs). |
+| `attachments.description` | Object | Fallback text for unavailable or deleted content. |
+| `attachments.title_with_entity` | Object | Alternative fallback text styling and strings for deleted/unavailable content. |
 
 ---
 
@@ -110,18 +152,18 @@ pip install requests
 
 ### Step 6: Run the Script
 
-Place the exported JSON file in the same folder as `fb_photo_downloader.py`, then run:
+Place the exported JSON file in the same folder as `download.py`, then run:
 
 **Option 1 — Pass the JSON file as an argument (recommended):**
 
 ```bash
-python fb_photo_downloader.py <path-to-json-file>
+python download.py <path-to-json-file>
 ```
 
 Example:
 
 ```bash
-python fb_photo_downloader.py dataset_facebook-groups-scraper_YYYY-MM-DD_HH-MM-SS-mmm.json
+python download.py dataset_facebook-groups-scraper_YYYY-MM-DD_HH-MM-SS-mmm.json
 ```
 
 **Option 2 — Use the default file name:**
@@ -129,10 +171,34 @@ python fb_photo_downloader.py dataset_facebook-groups-scraper_YYYY-MM-DD_HH-MM-S
 If no argument is provided, the script looks for `testoutput.json` in the same directory:
 
 ```bash
-python fb_photo_downloader.py
+python download.py
 ```
 
 The script will print progress to the terminal as each photo is downloaded, and display a final summary when done.
+
+---
+
+### Step 7 (Optional): Merge two JSON exports
+
+If you have scraped a group on multiple occasions and want to combine the exports without downloading duplicate photos, use the `merge` subcommand:
+
+```bash
+python download.py merge <old.json> <new.json>
+```
+
+This compares the two files, appends only posts that are not already in `<old.json>`, and writes the result back to `<old.json>`. Deduplication uses a stable post ID extracted from the attachment metadata (falling back to a SHA-256 fingerprint for text-only posts).
+
+Example:
+
+```bash
+python download.py merge v1.json v2.json
+```
+
+After merging, run the script normally on the updated file to download any new photos:
+
+```bash
+python download.py v1.json
+```
 
 ---
 
@@ -190,7 +256,7 @@ POST #2
 | Field | Description |
 |---|---|
 | `Posted by` | Display name of the person who made the post |
-| `Date & Time` | When the script was run (i.e. the download time), **not** the original publish date |
+| `Date & Time` | The original publish date and time of the post (converted to local time) |
 | `Post Link` | Direct permalink to the individual Facebook post |
 | `Caption` | The post's text content (written once, even for multi-photo posts) |
 | `Photos` | Numbered list of saved image filenames and their full path on disk |
@@ -200,7 +266,7 @@ POST #2
 ## Notes
 
 - Only **public** Facebook groups can be scraped. Private groups require login credentials, which goes against Facebook's Terms of Service.
-- The **Date & Time** in `metadata.txt` and image filenames reflects when the script was run, **not** the original post publication date.
+- The **Date & Time** in `metadata.txt` and image filenames reflects the **original post publication date**, converted to your local timezone. If the timestamp is missing or unparseable, the current time is used as a fallback.
 - The script adds a **0.5-second delay** between downloads to avoid overloading CDN servers.
 - Photos that fail to download (non-200 HTTP response or network error) are counted as **skipped** and reported in the terminal summary.
 - Characters invalid in filenames (`/ \ : * ? " < > |`) are automatically stripped from usernames.
