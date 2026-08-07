@@ -150,11 +150,11 @@ pip install requests
 
 ---
 
-### Step 6: Run the Script
+### Step 6: Import an exported JSON file
 
 Place the exported JSON file in the same folder as `download.py`, then run:
 
-**Option 1 — Pass the JSON file as an argument (recommended):**
+Pass the export to the importer:
 
 ```bash
 python download.py <path-to-json-file>
@@ -166,39 +166,89 @@ Example:
 python download.py dataset_facebook-groups-scraper_YYYY-MM-DD_HH-MM-SS-mmm.json
 ```
 
-**Option 2 — Use the default file name:**
-
-If no argument is provided, the script looks for `testoutput.json` in the same directory:
+The explicit equivalent is:
 
 ```bash
-python download.py
+python download.py import dataset_facebook-groups-scraper_YYYY-MM-DD_HH-MM-SS-mmm.json
 ```
 
-The script will print progress to the terminal as each photo is downloaded, and display a final summary when done.
+The importer stores a per-group `metadata/sync_state.json`. Re-importing an
+export is safe: posts are identified by Facebook's stable `legacyId` and photos
+by their attachment ID, so already imported records are not downloaded again.
+
+### Step 7: Run an automated Apify sync
+
+Set your Apify API token in `APIFY_TOKEN`, then run:
+
+```bash
+python download.py sync https://www.facebook.com/groups/your-group-name
+```
+
+This starts `apify/facebook-groups-scraper`, waits for it to finish, fetches the
+JSON dataset directly, and imports it. On the first run it imports all available
+posts. Later runs give Apify a date bound from the saved checkpoint, with a
+72-hour overlap by default. The overlap protects against delayed or out-of-order
+results; the local stable IDs prevent duplicates.
+
+Use `--lookback-hours 168` to increase that overlap, or use `--input-file
+actor-input.json` to merge extra documented Apify Actor input fields into the
+run. For example, an input file can set `onlyPostsNewerThan`, `resultsLimit`, or
+the Actor's other supported options.
 
 ---
 
-### Step 7 (Optional): Merge two JSON exports
+## Stage 3 — Scheduled syncs with GitHub Actions
 
-If you have scraped a group on multiple occasions and want to combine the exports without downloading duplicate photos, use the `merge` subcommand:
+The repository ships with `.github/workflows/sync.yml`, which runs
+`python download.py sync` on a schedule and commits any new photos and the
+updated `sync_state.json` back to the repository. Committing the state file is
+what lets each scheduled run continue from the previous checkpoint, since
+GitHub-hosted runners start from a clean checkout every time.
 
-```bash
-python download.py merge <old.json> <new.json>
-```
+### Setup
 
-This compares the two files, appends only posts that are not already in `<old.json>`, and writes the result back to `<old.json>`. Deduplication uses a stable post ID extracted from the attachment metadata (falling back to a SHA-256 fingerprint for text-only posts).
+1. Push this repository to GitHub. A **private** repository is strongly
+   recommended, because scraped photos and post metadata contain real users'
+   content.
+2. `facebook_groups/` is gitignored so ordinary pushes stay code-only; the
+   workflow force-adds it in CI. Optionally seed the checkpoint before the
+   first scheduled run so it does not re-scrape the whole group:
 
-Example:
+   ```bash
+   git add -f facebook_groups/<group-name>/metadata/sync_state.json
+   git commit -m "Seed sync checkpoint"
+   ```
+3. In the repository, open **Settings → Secrets and variables → Actions** and
+   add a secret named `APIFY_TOKEN` containing your Apify API token
+   (Apify Console → **Settings → API & Integrations**). Never commit the token
+   itself.
+4. Edit the `GROUP_URL` value at the top of `.github/workflows/sync.yml` if you
+   want to sync a different group.
+5. Trigger a first run manually from the **Actions** tab (**Facebook group
+   sync → Run workflow**) to confirm the token and permissions work.
 
-```bash
-python download.py merge v1.json v2.json
-```
+### Weekly or monthly?
 
-After merging, run the script normally on the updated file to download any new photos:
+The Actor is **pay per result**: you are charged per post returned
+(≈ $5 per 1,000 posts on the free plan), not per run, so running more often
+costs almost nothing extra. The default schedule is **weekly**, which is the
+better fit for the free plan's $5/month credit:
 
-```bash
-python download.py v1.json
-```
+- The credit resets monthly and does **not** roll over, so spreading runs
+  across the month uses the same budget either way.
+- Without a login, the Actor cannot reliably page far back through a group's
+  history. A monthly run on an active group risks a gap the scraper can no
+  longer reach; a weekly run only ever needs to cover the last ~10 days
+  (7 days plus the 72-hour checkpoint overlap).
+- Posts deleted mid-month are still captured, and a failed run loses at most
+  one week, which the next run's overlap recovers.
+
+The only overhead of weekly runs is the checkpoint overlap being re-scraped
+four times a month instead of once — roughly 25% more billed posts. Weekly
+fits the free credit as long as the group averages fewer than ~25 posts per
+day. Only if the group is busier than that (or you want maximum headroom)
+should you switch to monthly by changing the cron line, e.g.
+`"17 2 3 * *"` for the 3rd of every month.
 
 ---
 
@@ -214,7 +264,9 @@ facebook_groups/
     │   ├── YYMMDD-Username-HHMM-1.jpg
     │   └── ...
     └── metadata/
-        └── metadata.txt      ← structured log of every post & photo
+        ├── metadata.txt      ← append-only human-readable photo log
+        ├── metadata.jsonl    ← one complete JSON post record per line
+        └── sync_state.json   ← IDs, filenames, and incremental-sync checkpoint
 ```
 
 ### Image filename format
@@ -223,11 +275,16 @@ facebook_groups/
 YYMMDD-<username>-HHMM.jpg
 ```
 
-If a user posted multiple photos in the same post, a counter suffix is appended (e.g. `-1`, `-2`).
+If the readable base name collides, the post ID and a counter are appended (for
+example, `260623-John_Doe-1004-3474941406018807-1.jpg`). This keeps the original
+format for normal photos while making filenames stable across later syncs.
 
 ### Metadata file
 
-`metadata/metadata.txt` groups all photos from the same post into a single block so the caption is only written once per post:
+`metadata/metadata.txt` appends one block for each newly imported post with
+photos, so existing metadata is not overwritten. `metadata/metadata.jsonl`
+contains the complete original post objects for direct use by an album or
+annotation application.
 
 ```
 ============================================================
@@ -265,8 +322,20 @@ POST #2
 
 ## Notes
 
+### Local test dashboard
+
+To test the importer without an Apify token or any external downloads, run:
+
+```bash
+python test_server.py
+```
+
+Open `http://127.0.0.1:8765`. The dashboard labels and exercises dataset
+inspection, first import, duplicate protection, and checkpoint creation. It
+writes only mock files under `test_runs/`.
+
 - Only **public** Facebook groups can be scraped. Private groups require login credentials, which goes against Facebook's Terms of Service.
-- The **Date & Time** in `metadata.txt` and image filenames reflects the **original post publication date**, converted to your local timezone. If the timestamp is missing or unparseable, the current time is used as a fallback.
+- The **Date & Time** in `metadata.txt` and image filenames reflects the group post's top-level `time` field (its creation time), converted to your local timezone. This deliberately does not use a reshared post's `sharedPost.time`.
 - The script adds a **0.5-second delay** between downloads to avoid overloading CDN servers.
 - Photos that fail to download (non-200 HTTP response or network error) are counted as **skipped** and reported in the terminal summary.
 - Characters invalid in filenames (`/ \ : * ? " < > |`) are automatically stripped from usernames.

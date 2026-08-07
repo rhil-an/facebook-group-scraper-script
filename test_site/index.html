@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Facebook Group Importer — Test Dashboard</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+    body { max-width: 960px; margin: 36px auto; padding: 0 18px; background: Canvas; color: CanvasText; }
+    header { margin-bottom: 24px; }
+    h1 { margin-bottom: 6px; } .muted { color: GrayText; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+    section { border: 1px solid color-mix(in srgb, CanvasText 25%, transparent); border-radius: 10px; padding: 18px; }
+    h2 { font-size: 1.05rem; margin-top: 0; } button { padding: 9px 12px; cursor: pointer; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; background: color-mix(in srgb, CanvasText 7%, Canvas); border-radius: 6px; min-height: 44px; }
+    code { background: color-mix(in srgb, CanvasText 9%, Canvas); padding: 2px 4px; border-radius: 3px; }
+    .status { min-height: 1.5em; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Facebook Group Importer — Test Dashboard</h1>
+    <p class="muted">Uses <code>test2.json</code> and mock photo files only. No Facebook, Apify, or image network requests occur.</p>
+  </header>
+
+  <div class="grid">
+    <section>
+      <h2>1. Dataset inspection</h2>
+      <p>Shows the input data, the stable Facebook post ID, and the filename generated from the group post’s creation time.</p>
+      <button id="preview">Inspect test dataset</button>
+      <pre id="previewResult">Not run yet.</pre>
+    </section>
+
+    <section>
+      <h2>2. First import</h2>
+      <p>Runs the importer once. It creates mock image files plus <code>metadata.txt</code>, <code>metadata.jsonl</code>, and <code>sync_state.json</code> in a new <code>test_runs/</code> folder.</p>
+      <button id="firstImport">Run first mock import</button>
+      <pre id="firstResult">Not run yet.</pre>
+    </section>
+
+    <section>
+      <h2>3. Duplicate protection</h2>
+      <p>Runs exactly the same dataset again against the same state. Correct behavior is zero new posts and zero new photos.</p>
+      <button id="reimport">Run duplicate check</button>
+      <pre id="reimportResult">Run the first import first.</pre>
+    </section>
+
+    <section>
+      <h2>4. Incremental-sync checkpoint</h2>
+      <p>After a successful import, the dashboard displays the newest post checkpoint and the next Apify lower bound with the 72-hour overlap.</p>
+      <button id="state">Show saved state</button>
+      <pre id="stateResult">Run the first import first.</pre>
+    </section>
+  </div>
+
+  <p class="status" id="status" aria-live="polite"></p>
+  <script>
+    let lastState = null;
+    const render = (target, data) => document.getElementById(target).textContent = JSON.stringify(data, null, 2);
+    async function request(path, target, method = 'POST') {
+      document.getElementById('status').textContent = 'Running…';
+      try {
+        const response = await fetch(path, { method });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'Test failed.');
+        if (data.state) lastState = data.state;
+        render(target, data);
+        document.getElementById('status').textContent = 'Done.';
+      } catch (error) {
+        document.getElementById('status').textContent = error.message;
+      }
+    }
+    document.getElementById('preview').addEventListener('click', () => request('/api/preview', 'previewResult', 'GET'));
+    document.getElementById('firstImport').addEventListener('click', () => request('/api/first-import', 'firstResult'));
+    document.getElementById('reimport').addEventListener('click', () => request('/api/reimport', 'reimportResult'));
+    document.getElementById('state').addEventListener('click', () => render('stateResult', lastState || { error: 'Run the first import first.' }));
+  </script>
+</body>
+</html>

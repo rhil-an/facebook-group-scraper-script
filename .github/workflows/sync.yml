@@ -1,0 +1,57 @@
+name: Facebook group sync
+
+on:
+  schedule:
+    # Weekly, Mondays 02:17 UTC. Minute deliberately off the hour because
+    # GitHub delays or drops runs scheduled at busy times like xx:00.
+    - cron: "17 2 * * 1"
+  workflow_dispatch: {}
+
+# Never let two syncs run at once: both would download photos and race to
+# commit sync_state.json.
+concurrency:
+  group: facebook-group-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  # The public group to sync. Add more "python download.py sync ..." lines
+  # in the sync step to cover additional groups.
+  GROUP_URL: https://www.facebook.com/groups/gt.trading
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Apify sync
+        env:
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+        run: python download.py sync "$GROUP_URL"
+
+      - name: Commit new photos and state
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # facebook_groups/ is gitignored to keep local pushes code-only,
+          # so CI must force-add the scraped output and checkpoint.
+          git add -f facebook_groups
+          if git diff --cached --quiet; then
+            echo "No new posts since the last sync."
+          else
+            git commit -m "chore: scheduled sync of $GROUP_URL"
+            # Rebase in case anything was pushed while the scrape ran.
+            git pull --rebase origin "$GITHUB_REF_NAME"
+            git push origin "HEAD:$GITHUB_REF_NAME"
+          fi

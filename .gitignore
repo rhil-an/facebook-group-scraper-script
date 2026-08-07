@@ -1,5 +1,12 @@
-# Downloaded output
+# Scraped output. Ignored locally so it is never pushed by hand; the GitHub
+# Actions workflow force-adds it in CI so the incremental checkpoint survives
+# between scheduled runs.
 facebook_groups/
+
+# Local test output and fixtures (real Apify exports, contain real user data)
+test_runs/
+test1.json
+test2.json
 
 # Apify dataset exports (may contain real user data)
 dataset_*.json
