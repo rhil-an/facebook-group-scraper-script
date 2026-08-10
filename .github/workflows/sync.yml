@@ -1,10 +1,12 @@
 name: Facebook group sync
 
 on:
-  schedule:
-    # Weekly, Mondays 02:17 UTC. Minute deliberately off the hour because
-    # GitHub delays or drops runs scheduled at busy times like xx:00.
-    - cron: "17 2 * * 1"
+  # Scheduled sync temporarily disabled. To re-enable, uncomment the block
+  # below.
+  # schedule:
+  #   # Weekly, Mondays 02:17 UTC. Minute deliberately off the hour because
+  #   # GitHub delays or drops runs scheduled at busy times like xx:00.
+  #   - cron: "17 2 * * 1"
   workflow_dispatch: {}
 
 # Never let two syncs run at once: both would download photos and race to
@@ -15,11 +17,6 @@ concurrency:
 
 permissions:
   contents: write
-
-env:
-  # The public group to sync. Add more "python download.py sync ..." lines
-  # in the sync step to cover additional groups.
-  GROUP_URL: https://www.facebook.com/groups/gt.trading
 
 jobs:
   sync:
@@ -35,10 +32,20 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      # Groups are enrolled in sync_groups.json by answering the prompt
+      # download.py shows when a new album is first created.
       - name: Run Apify sync
         env:
           APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
-        run: python download.py sync "$GROUP_URL"
+        run: |
+          if [ ! -s sync_groups.json ]; then
+            echo "sync_groups.json is missing or empty; nothing to sync."
+            exit 0
+          fi
+          mapfile -t urls < <(jq -r '.[]' sync_groups.json)
+          for url in "${urls[@]}"; do
+            python download.py sync "$url"
+          done
 
       - name: Commit new photos and state
         run: |
@@ -50,7 +57,7 @@ jobs:
           if git diff --cached --quiet; then
             echo "No new posts since the last sync."
           else
-            git commit -m "chore: scheduled sync of $GROUP_URL"
+            git commit -m "chore: scheduled sync of enrolled groups"
             # Rebase in case anything was pushed while the scrape ran.
             git pull --rebase origin "$GITHUB_REF_NAME"
             git push origin "HEAD:$GITHUB_REF_NAME"
