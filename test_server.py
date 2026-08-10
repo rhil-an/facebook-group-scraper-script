@@ -60,7 +60,7 @@ def response_summary(importer, run: Path) -> dict:
             "metadata/metadata.jsonl",
             "metadata/sync_state.json",
         ],
-        "nextSyncStart": importer.checkpoint_start("https://www.facebook.com/groups/gt.trading", 72),
+        "nextSyncStart": importer.checkpoint_start("https://www.facebook.com/groups/gt.trading", 72, run / "gt.trading"),
     }
 
 

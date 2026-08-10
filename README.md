@@ -80,7 +80,9 @@ A minimal JSON input example (visible on the **Input** tab) looks like this:
 
 1. Click the **"Output"** tab (or **"Storage" → "Datasets"** in the left sidebar).
 2. Click **"Export"** and select **JSON** as the format.
-3. Save the file to the same directory as `download.py`.
+3. Save the file into a folder of your choice — one folder per group is
+   recommended. The downloaded images and metadata will be placed in that same
+   folder, next to the JSON file.
 
 The exported file will have a name like:
 
@@ -152,9 +154,8 @@ pip install requests
 
 ### Step 6: Import an exported JSON file
 
-Place the exported JSON file in the same folder as `download.py`, then run:
-
-Pass the export to the importer:
+Put the exported JSON file in its own folder (one folder per group), then pass
+it to the importer:
 
 ```bash
 python download.py <path-to-json-file>
@@ -163,18 +164,38 @@ python download.py <path-to-json-file>
 Example:
 
 ```bash
-python download.py dataset_facebook-groups-scraper_YYYY-MM-DD_HH-MM-SS-mmm.json
+python download.py my-group/dataset_facebook-groups-scraper_YYYY-MM-DD_HH-MM-SS-mmm.json
 ```
 
-The explicit equivalent is:
+The downloaded `images/` and `metadata/` folders are created **next to the
+JSON file**, so the original dataset and everything scraped from it stay
+together in one place:
+
+```
+my-group/
+├── dataset_facebook-groups-scraper_....json
+├── images/
+└── metadata/
+```
+
+To send the output somewhere else instead, pass `--output <folder>`:
 
 ```bash
-python download.py import dataset_facebook-groups-scraper_YYYY-MM-DD_HH-MM-SS-mmm.json
+python download.py import my-group/dataset.json --output some/other/folder
+```
+
+The explicit equivalent of the short form is:
+
+```bash
+python download.py import my-group/dataset_facebook-groups-scraper_YYYY-MM-DD_HH-MM-SS-mmm.json
 ```
 
 The importer stores a per-group `metadata/sync_state.json`. Re-importing an
 export is safe: posts are identified by Facebook's stable `legacyId` and photos
 by their attachment ID, so already imported records are not downloaded again.
+Keep each group's exports in its own folder — the state file belongs to one
+group, and importing a different group's dataset into the same folder is
+rejected.
 
 ### Step 7: Run an automated Apify sync
 
@@ -194,6 +215,10 @@ Use `--lookback-hours 168` to increase that overlap, or use `--input-file
 actor-input.json` to merge extra documented Apify Actor input fields into the
 run. For example, an input file can set `onlyPostsNewerThan`, `resultsLimit`, or
 the Actor's other supported options.
+
+Sync output defaults to `facebook_groups/<group-name>/` (this is what the
+GitHub Actions workflow commits between runs). Pass `--output <folder>` to
+store images and metadata in a folder of your choice instead.
 
 ---
 
@@ -254,20 +279,25 @@ should you switch to monthly by changing the cron line, e.g.
 
 ## Output
 
-All output is saved inside a `facebook_groups/` folder created automatically in the same directory as the script. Each Facebook group gets its own sub-folder:
+For **imports**, all output is saved next to the dataset JSON file, so each
+group's folder holds both the original export and everything scraped from it:
 
 ```
-facebook_groups/
-└── <group-name>/
-    ├── images/               ← downloaded photos (.jpg)
-    │   ├── YYMMDD-Username-HHMM.jpg
-    │   ├── YYMMDD-Username-HHMM-1.jpg
-    │   └── ...
-    └── metadata/
-        ├── metadata.txt      ← append-only human-readable photo log
-        ├── metadata.jsonl    ← one complete JSON post record per line
-        └── sync_state.json   ← IDs, filenames, and incremental-sync checkpoint
+my-group/
+├── dataset_facebook-groups-scraper_....json   ← your Apify export
+├── images/               ← downloaded photos (.jpg)
+│   ├── YYMMDD-Username-HHMM.jpg
+│   ├── YYMMDD-Username-HHMM-1.jpg
+│   └── ...
+└── metadata/
+    ├── metadata.txt      ← append-only human-readable photo log
+    ├── metadata.jsonl    ← one complete JSON post record per line
+    └── sync_state.json   ← IDs, filenames, and incremental-sync checkpoint
 ```
+
+For **syncs** (no JSON file involved), output defaults to
+`facebook_groups/<group-name>/` with the same `images/` and `metadata/`
+layout. Both commands accept `--output <folder>` to choose any location.
 
 ### Image filename format
 
@@ -339,7 +369,7 @@ writes only mock files under `test_runs/`.
 - The script adds a **0.5-second delay** between downloads to avoid overloading CDN servers.
 - Photos that fail to download (non-200 HTTP response or network error) are counted as **skipped** and reported in the terminal summary.
 - Characters invalid in filenames (`/ \ : * ? " < > |`) are automatically stripped from usernames.
-- If you need to scrape data for multiple groups, run Apify separately for each group and export a separate JSON file per group. Run the script once per JSON file — each run creates its own sub-folder named after that group.
+- If you need to scrape data for multiple groups, run Apify separately for each group and export a separate JSON file per group. Put each export in its own folder and run the script once per JSON file — each folder holds one group's dataset, images, and metadata. Mixing two groups' datasets in one folder is rejected by the state file check.
 
 ---
 

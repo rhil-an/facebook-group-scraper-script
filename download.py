@@ -17,7 +17,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 import requests
 
@@ -28,6 +28,11 @@ METADATA_LOG_NAME = "metadata.txt"
 METADATA_JSONL_NAME = "metadata.jsonl"
 APIFY_API_ROOT = "https://api.apify.com/v2"
 DEFAULT_ACTOR = "apify/facebook-groups-scraper"
+
+# Facebook photo URLs are signed for a specific path, not a specific edge
+# host, so when a regional scontent hostname stops resolving the same path
+# usually still downloads fine from another edge.
+FALLBACK_CDN_HOSTS = ("scontent-phl2-1.xx.fbcdn.net", "scontent.xx.fbcdn.net")
 
 
 def sanitize_filename(name: str) -> str:
@@ -158,10 +163,10 @@ def save_state(path: Path, state: dict[str, Any]) -> None:
             time.sleep(0.2 * (attempt + 1))
 
 
-def checkpoint_start(group_url: str, lookback_hours: int) -> str | None:
+def checkpoint_start(group_url: str, lookback_hours: int, output_root: Path) -> str | None:
     """Return a deliberately overlapping Apify lower-bound for a later sync."""
     group_url = canonical_group_url(group_url)
-    state_path = GROUPS_ROOT / extract_group_name(group_url) / "metadata" / STATE_FILE_NAME
+    state_path = output_root / "metadata" / STATE_FILE_NAME
     if not state_path.exists():
         return None
     state = load_state(state_path, group_url)
@@ -175,13 +180,12 @@ def checkpoint_start(group_url: str, lookback_hours: int) -> str | None:
     return start.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def create_output_folders(group_name: str) -> tuple[Path, Path, Path]:
-    main_folder = GROUPS_ROOT / group_name
-    images_folder = main_folder / "images"
-    metadata_folder = main_folder / "metadata"
+def create_output_folders(output_root: Path) -> tuple[Path, Path]:
+    images_folder = output_root / "images"
+    metadata_folder = output_root / "metadata"
     images_folder.mkdir(parents=True, exist_ok=True)
-    metadata_folder.mkdir(exist_ok=True)
-    return main_folder, images_folder, metadata_folder
+    metadata_folder.mkdir(parents=True, exist_ok=True)
+    return images_folder, metadata_folder
 
 
 def choose_filename(images_folder: Path, state: dict[str, Any], base_name: str, post_id: str) -> str:
@@ -198,8 +202,35 @@ def choose_filename(images_folder: Path, state: dict[str, Any], base_name: str, 
         index += 1
 
 
-def download_photo(photo_url: str, destination: Path, attempts: int = 3) -> str | None:
-    """Download a photo with retries.  Returns an error message, or None on success."""
+def fallback_urls(photo_url: str) -> list[str]:
+    """Alternative URLs to try when the primary download fails.
+
+    Two recoverable failure modes are covered:
+
+    - Link-preview proxies (``emg1``/``safe_image`` fbcdn URLs) carry signed
+      tokens that expire soon after a scrape, but they embed the original
+      external image address in their ``url`` query parameter, which can be
+      fetched directly.
+    - Regional ``scontent`` hostnames sometimes stop resolving; the same
+      signed path is retried on the generic fallback edges.
+    """
+    parsed = urlparse(photo_url)
+    candidates: list[str] = []
+    original = parse_qs(parsed.query).get("url")
+    if original and original[0]:
+        candidates.append(original[0])
+    host = parsed.hostname or ""
+    if "scontent" in host:
+        candidates.extend(
+            parsed._replace(netloc=edge).geturl()
+            for edge in FALLBACK_CDN_HOSTS
+            if edge != host
+        )
+    return candidates
+
+
+def fetch_photo(photo_url: str, destination: Path, attempts: int) -> str | None:
+    """Fetch one URL with retries.  Returns an error message, or None on success."""
     last_error = ""
     for attempt in range(1, attempts + 1):
         try:
@@ -216,8 +247,23 @@ def download_photo(photo_url: str, destination: Path, attempts: int = 3) -> str 
             if attempt < attempts:
                 print(f"  [WARN] Download attempt {attempt}/{attempts} failed, retrying: {exc}")
                 time.sleep(2 * attempt)
-    print(f"  [ERROR] Could not download {photo_url}: {last_error}")
     return last_error
+
+
+def download_photo(photo_url: str, destination: Path, attempts: int = 3) -> str | None:
+    """Download a photo, falling back to alternative sources on failure.
+
+    Returns an error message, or None on success.
+    """
+    error = fetch_photo(photo_url, destination, attempts)
+    if error is None:
+        return None
+    for candidate in fallback_urls(photo_url):
+        print(f"  [INFO] Primary URL failed, trying fallback: {candidate}")
+        if fetch_photo(candidate, destination, attempts) is None:
+            return None
+    print(f"  [ERROR] Could not download {photo_url}: {error}")
+    return error
 
 
 def write_metadata_block(log: Any, post: dict[str, Any], files: list[str], display_time: str) -> None:
@@ -239,7 +285,7 @@ def write_metadata_block(log: Any, post: dict[str, Any], files: list[str], displ
     log.write("\n")
 
 
-def import_posts(posts: list[dict[str, Any]], apify_run_id: str | None = None) -> dict[str, int]:
+def import_posts(posts: list[dict[str, Any]], apify_run_id: str | None = None, output_root: Path | None = None) -> dict[str, int]:
     if not posts:
         return {"posts_new": 0, "photos_downloaded": 0, "photos_skipped": 0}
     source_group_url = posts[0].get("facebookUrl") or posts[0].get("inputUrl")
@@ -247,7 +293,9 @@ def import_posts(posts: list[dict[str, Any]], apify_run_id: str | None = None) -
         raise ValueError("The first dataset item has no facebookUrl or inputUrl.")
     group_url = canonical_group_url(source_group_url)
     group_name = extract_group_name(group_url)
-    _, images_folder, metadata_folder = create_output_folders(group_name)
+    if output_root is None:
+        output_root = GROUPS_ROOT / group_name
+    images_folder, metadata_folder = create_output_folders(output_root)
     state_path = metadata_folder / STATE_FILE_NAME
     state = load_state(state_path, group_url)
     jsonl_path = metadata_folder / METADATA_JSONL_NAME
@@ -322,12 +370,12 @@ def apify_request(method: str, endpoint: str, token: str, **kwargs: Any) -> requ
     return response
 
 
-def run_apify_sync(group_url: str, token: str, actor: str, results_limit: int | None, input_overrides: dict[str, Any], lookback_hours: int) -> tuple[list[dict[str, Any]], str]:
+def run_apify_sync(group_url: str, token: str, actor: str, results_limit: int | None, input_overrides: dict[str, Any], lookback_hours: int, output_root: Path) -> tuple[list[dict[str, Any]], str]:
     actor_id = quote(actor, safe="~")
     payload: dict[str, Any] = {"startUrls": [{"url": group_url}], "viewOption": "CHRONOLOGICAL"}
     if results_limit:
         payload["resultsLimit"] = results_limit
-    sync_start = checkpoint_start(group_url, lookback_hours)
+    sync_start = checkpoint_start(group_url, lookback_hours, output_root)
     if sync_start:
         # This is the Actor's documented "Posts newer than" input.  It is an
         # optimisation only; the local post/attachment IDs remain the source
@@ -357,6 +405,7 @@ def main() -> None:
     subparsers = parser.add_subparsers(dest="command", required=True)
     import_parser = subparsers.add_parser("import", help="Import an exported Apify dataset JSON file")
     import_parser.add_argument("json_file", type=Path)
+    import_parser.add_argument("--output", type=Path, help="Folder for images/ and metadata/ (default: the folder containing the JSON file)")
     sync_parser = subparsers.add_parser("sync", help="Run Apify and import its dataset directly")
     sync_parser.add_argument("group_url")
     sync_parser.add_argument("--token", default=os.getenv("APIFY_TOKEN"), help="Apify token (defaults to APIFY_TOKEN)")
@@ -364,23 +413,28 @@ def main() -> None:
     sync_parser.add_argument("--results-limit", type=int)
     sync_parser.add_argument("--lookback-hours", type=int, default=72, help="Re-scrape this much overlap before the saved checkpoint (default: 72)")
     sync_parser.add_argument("--input-file", type=Path, help="JSON object merged into the Actor input")
+    sync_parser.add_argument("--output", type=Path, help=f"Folder for images/ and metadata/ (default: {GROUPS_ROOT}/<group-name>)")
     args = parser.parse_args()
 
     if args.command == "import":
+        # Keep the dataset and its scraped output together: images/ and
+        # metadata/ are created next to the JSON file unless --output is given.
+        output_root = args.output or args.json_file.resolve().parent
         with args.json_file.open(encoding="utf-8") as source:
             posts = json.load(source)
-        summary = import_posts(posts)
+        summary = import_posts(posts, output_root=output_root)
     else:
         if not args.token:
             parser.error("sync requires --token or the APIFY_TOKEN environment variable")
+        output_root = args.output or GROUPS_ROOT / extract_group_name(canonical_group_url(args.group_url))
         overrides: dict[str, Any] = {}
         if args.input_file:
             with args.input_file.open(encoding="utf-8") as source:
                 overrides = json.load(source)
             if not isinstance(overrides, dict):
                 parser.error("--input-file must contain one JSON object")
-        posts, run_id = run_apify_sync(args.group_url, args.token, args.actor, args.results_limit, overrides, args.lookback_hours)
-        summary = import_posts(posts, run_id)
+        posts, run_id = run_apify_sync(args.group_url, args.token, args.actor, args.results_limit, overrides, args.lookback_hours, output_root)
+        summary = import_posts(posts, run_id, output_root=output_root)
     print("Import complete: " + ", ".join(f"{name}={value}" for name, value in summary.items()))
 
 

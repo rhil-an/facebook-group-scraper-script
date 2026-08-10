@@ -3,6 +3,10 @@
 # between scheduled runs.
 facebook_groups/
 
+# Imported output written next to dataset JSON files (contains real user data)
+images/
+metadata/
+
 # Local test output and fixtures (real Apify exports, contain real user data)
 test_runs/
 test1.json
