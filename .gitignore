@@ -16,6 +16,9 @@ test2.json
 dataset_*.json
 testoutput.json
 
+# Local media-downloader output (may contain private photos and videos)
+exports/
+
 # Python
 __pycache__/
 *.py[cod]
