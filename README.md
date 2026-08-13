@@ -352,18 +352,6 @@ POST #2
 
 ## Notes
 
-### Local test dashboard
-
-To test the importer without an Apify token or any external downloads, run:
-
-```bash
-python test_server.py
-```
-
-Open `http://127.0.0.1:8765`. The dashboard labels and exercises dataset
-inspection, first import, duplicate protection, and checkpoint creation. It
-writes only mock files under `test_runs/`.
-
 - Only **public** Facebook groups can be scraped. Private groups require login credentials, which goes against Facebook's Terms of Service.
 - The **Date & Time** in `metadata.txt` and image filenames reflects the group post's top-level `time` field (its creation time), converted to your local timezone. This deliberately does not use a reshared post's `sharedPost.time`.
 - The script adds a **0.5-second delay** between downloads to avoid overloading CDN servers.
