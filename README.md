@@ -347,6 +347,19 @@ POST #2
 | `Post Link` | Direct permalink to the individual Facebook post |
 | `Caption` | The post's text content (written once, even for multi-photo posts) |
 | `Photos` | Numbered list of saved image filenames and their full path on disk |
+| `Videos` | Numbered list of saved MP4 filenames; video thumbnails are not imported as photos |
+
+### Video downloads
+
+When an Apify post exposes a direct progressive video stream, the importer saves the
+actual `.mp4` under `videos/`, using the same readable date-author-time format as photos.
+The stable Facebook video ID is stored in `metadata/sync_state.json["videos"]`, together
+with the parent post ID, source URL, source path, and local filename. Re-running the
+same import skips every known photo and video, so it does not create duplicate files.
+
+Facebook's video CDN links are temporary. Import a fresh Apify dataset immediately after
+the scrape finishes; if a stream URL has expired or is absent, the importer records it as
+skipped instead of substituting a static thumbnail.
 
 ---
 

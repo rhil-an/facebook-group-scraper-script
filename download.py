@@ -117,17 +117,60 @@ def photo_attachments(post: dict[str, Any]) -> list[dict[str, Any]]:
         attachment for attachment in candidates
         if isinstance(attachment, dict)
         and "mediaset_token" not in attachment
+        and not is_video_attachment(attachment)
         and image_url(attachment)
     ]
 
 
+def is_video_attachment(attachment: dict[str, Any]) -> bool:
+    """Return whether an attachment is a video rather than its thumbnail."""
+    return (
+        attachment.get("__typename") == "Video"
+        or attachment.get("is_playable") is True
+        or bool(attachment.get("videoId"))
+        or isinstance(attachment.get("videoDeliveryLegacyFields"), dict)
+        or isinstance(attachment.get("video_grid_renderer"), dict)
+    )
+
+
+def walk_objects(value: Any, path: str = "") -> list[tuple[str, dict[str, Any]]]:
+    """Yield every object in a GraphQL-shaped Apify post, with its source path."""
+    found: list[tuple[str, dict[str, Any]]] = []
+    if isinstance(value, dict):
+        found.append((path, value))
+        for key, child in value.items():
+            found.extend(walk_objects(child, f"{path}.{key}" if path else key))
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            found.extend(walk_objects(child, f"{path}[{index}]"))
+    return found
+
+
+def video_attachments(post: dict[str, Any]) -> list[tuple[str, dict[str, Any], str]]:
+    """Return real MP4 video streams, preferring HD and then SD.
+
+    The scraper may nest a video in an attachment or a shared post, hence the
+    recursive walk.  A thumbnail is deliberately not returned as a photo.
+    """
+    candidates: list[tuple[str, dict[str, Any], str]] = []
+    for path, item in walk_objects(post):
+        delivery = item.get("videoDeliveryLegacyFields")
+        if not isinstance(delivery, dict):
+            continue
+        source_url = delivery.get("browser_native_hd_url") or delivery.get("browser_native_sd_url")
+        if isinstance(source_url, str) and source_url.startswith("https://"):
+            candidates.append((path, item, source_url))
+    return candidates
+
+
 def default_state(group_url: str) -> dict[str, Any]:
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "group_url": group_url,
         "checkpoint": None,
         "posts": {},
         "attachments": {},
+        "videos": {},
         "failed_downloads": {},
         "last_successful_sync_at": None,
         "last_apify_run_id": None,
@@ -143,6 +186,7 @@ def load_state(path: Path, group_url: str) -> dict[str, Any]:
         raise ValueError(f"State file belongs to a different group: {state.get('group_url')}")
     state.setdefault("posts", {})
     state.setdefault("attachments", {})
+    state.setdefault("videos", {})
     state.setdefault("failed_downloads", {})
     return state
 
@@ -180,12 +224,14 @@ def checkpoint_start(group_url: str, lookback_hours: int, output_root: Path) -> 
     return start.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def create_output_folders(output_root: Path) -> tuple[Path, Path]:
+def create_output_folders(output_root: Path) -> tuple[Path, Path, Path]:
     images_folder = output_root / "images"
+    videos_folder = output_root / "videos"
     metadata_folder = output_root / "metadata"
     images_folder.mkdir(parents=True, exist_ok=True)
+    videos_folder.mkdir(parents=True, exist_ok=True)
     metadata_folder.mkdir(parents=True, exist_ok=True)
-    return images_folder, metadata_folder
+    return images_folder, videos_folder, metadata_folder
 
 
 def choose_filename(images_folder: Path, state: dict[str, Any], base_name: str, post_id: str) -> str:
@@ -198,6 +244,21 @@ def choose_filename(images_folder: Path, state: dict[str, Any], base_name: str, 
     while True:
         candidate = f"{base_name}-{safe_post_id}-{index}.jpg"
         if candidate not in known_names and not (images_folder / candidate).exists():
+            return candidate
+        index += 1
+
+
+def choose_video_filename(videos_folder: Path, state: dict[str, Any], base_name: str, post_id: str) -> str:
+    """Use the photo-style readable name while keeping duplicate video names stable."""
+    candidate = f"{base_name}.mp4"
+    known_names = {entry["filename"] for entry in state["videos"].values()}
+    if candidate not in known_names and not (videos_folder / candidate).exists():
+        return candidate
+    safe_post_id = sanitize_filename(post_id.removeprefix("facebook:"))[-18:]
+    index = 1
+    while True:
+        candidate = f"{base_name}-{safe_post_id}-{index}.mp4"
+        if candidate not in known_names and not (videos_folder / candidate).exists():
             return candidate
         index += 1
 
@@ -266,7 +327,20 @@ def download_photo(photo_url: str, destination: Path, attempts: int = 3) -> str 
     return error
 
 
-def write_metadata_block(log: Any, post: dict[str, Any], files: list[str], display_time: str) -> None:
+def video_key(video: dict[str, Any], source_url: str) -> str:
+    video_id = video.get("videoId") or video.get("id")
+    if video_id:
+        return f"facebook:{video_id}"
+    stable_url = urlparse(source_url)._replace(query="").geturl()
+    return "urlhash:" + hashlib.sha256(stable_url.encode("utf-8")).hexdigest()
+
+
+def download_video(source_url: str, destination: Path, attempts: int = 3) -> str | None:
+    """Download a playable MP4 stream without treating its thumbnail as media."""
+    return fetch_photo(source_url, destination, attempts)
+
+
+def write_metadata_block(log: Any, post: dict[str, Any], photo_files: list[str], video_files: list[str], display_time: str) -> None:
     user_name = (post.get("user") or {}).get("name", "unknown")
     post_url = post.get("url") or post.get("facebookUrl", "")
     caption = post.get("text") or "(no caption)"
@@ -279,9 +353,13 @@ def write_metadata_block(log: Any, post: dict[str, Any], files: list[str], displ
     log.write(f"Caption     : {lines[0]}\n")
     for line in lines[1:]:
         log.write(f"              {line}\n")
-    log.write(f"\nPhotos ({len(files)} image{'s' if len(files) != 1 else ''} saved):\n")
-    for number, filename in enumerate(files, 1):
+    log.write(f"\nPhotos ({len(photo_files)} image{'s' if len(photo_files) != 1 else ''} saved):\n")
+    for number, filename in enumerate(photo_files, 1):
         log.write(f"  {number}. {filename}\n")
+    if video_files:
+        log.write(f"\nVideos ({len(video_files)} file{'s' if len(video_files) != 1 else ''} saved):\n")
+        for number, filename in enumerate(video_files, 1):
+            log.write(f"  {number}. {filename}\n")
     log.write("\n")
 
 
@@ -295,12 +373,12 @@ def import_posts(posts: list[dict[str, Any]], apify_run_id: str | None = None, o
     group_name = extract_group_name(group_url)
     if output_root is None:
         output_root = GROUPS_ROOT / group_name
-    images_folder, metadata_folder = create_output_folders(output_root)
+    images_folder, videos_folder, metadata_folder = create_output_folders(output_root)
     state_path = metadata_folder / STATE_FILE_NAME
     state = load_state(state_path, group_url)
     jsonl_path = metadata_folder / METADATA_JSONL_NAME
     text_path = metadata_folder / METADATA_LOG_NAME
-    result = {"posts_new": 0, "photos_downloaded": 0, "photos_skipped": 0}
+    result = {"posts_new": 0, "photos_downloaded": 0, "photos_skipped": 0, "videos_downloaded": 0, "videos_skipped": 0}
     newest: tuple[datetime, str] | None = None
 
     with jsonl_path.open("a", encoding="utf-8") as jsonl_log, text_path.open("a", encoding="utf-8") as text_log:
@@ -323,6 +401,7 @@ def import_posts(posts: list[dict[str, Any]], apify_run_id: str | None = None, o
             clean_user = sanitize_filename((post.get("user") or {}).get("name", "unknown"))
             base_name = f"{date_time.split('-')[0]}-{clean_user}-{date_time.split('-')[1]}"
             new_files: list[str] = []
+            new_video_files: list[str] = []
             for attachment in photo_attachments(post):
                 photo_url = image_url(attachment)
                 assert photo_url
@@ -347,8 +426,23 @@ def import_posts(posts: list[dict[str, Any]], apify_run_id: str | None = None, o
                     }
                     result["photos_skipped"] += 1
                 time.sleep(0.5)
-            if new_files and not state["posts"][post_id].get("metadata_written", False):
-                write_metadata_block(text_log, post, new_files, display_time)
+            for source_path, video, source_url in video_attachments(post):
+                key = video_key(video, source_url)
+                if key in state["videos"]:
+                    continue
+                filename = choose_video_filename(videos_folder, state, base_name, post_id)
+                target = videos_folder / filename
+                existed_before_import = target.exists()
+                error = None if existed_before_import else download_video(source_url, target)
+                if error is None:
+                    state["videos"][key] = {"post_id": post_id, "filename": filename, "source_url": source_url, "source_path": source_path}
+                    new_video_files.append(filename)
+                    result["videos_downloaded"] += int(not existed_before_import)
+                else:
+                    result["videos_skipped"] += 1
+                time.sleep(0.5)
+            if (new_files or new_video_files) and not state["posts"][post_id].get("metadata_written", False):
+                write_metadata_block(text_log, post, new_files, new_video_files, display_time)
                 state["posts"][post_id]["metadata_written"] = True
             # Persist progress after every post so an interrupted large import
             # can resume without losing state or duplicating photos.
