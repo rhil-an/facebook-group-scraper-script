@@ -425,6 +425,10 @@ def import_posts(posts: list[dict[str, Any]], apify_run_id: str | None = None, o
                         "failed_at": datetime.now(timezone.utc).isoformat(),
                     }
                     result["photos_skipped"] += 1
+                # Keep the asset mapping durable before moving to the next
+                # download. This makes a restarted import skip completed
+                # files rather than giving them a new collision suffix.
+                save_state(state_path, state)
                 time.sleep(0.5)
             for source_path, video, source_url in video_attachments(post):
                 key = video_key(video, source_url)
@@ -440,6 +444,7 @@ def import_posts(posts: list[dict[str, Any]], apify_run_id: str | None = None, o
                     result["videos_downloaded"] += int(not existed_before_import)
                 else:
                     result["videos_skipped"] += 1
+                save_state(state_path, state)
                 time.sleep(0.5)
             if (new_files or new_video_files) and not state["posts"][post_id].get("metadata_written", False):
                 write_metadata_block(text_log, post, new_files, new_video_files, display_time)
