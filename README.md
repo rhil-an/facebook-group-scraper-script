@@ -208,19 +208,52 @@ python download.py sync https://www.facebook.com/groups/your-group-name
 ```
 
 This starts `apify/facebook-groups-scraper`, waits for it to finish, fetches the
-JSON dataset directly, and imports it. On the first run it imports all available
-posts. Later runs give Apify a date bound from the saved checkpoint, with a
-72-hour overlap by default. The overlap protects against delayed or out-of-order
-results; the local stable IDs prevent duplicates.
-
-Use `--lookback-hours 168` to increase that overlap, or use `--input-file
-actor-input.json` to merge extra documented Apify Actor input fields into the
-run. For example, an input file can set `onlyPostsNewerThan`, `resultsLimit`, or
-the Actor's other supported options.
+JSON dataset directly, and imports it. See [Incremental sync](#incremental-sync-posts-newer-than)
+below for how later runs limit what Apify scrapes.
 
 Sync output defaults to `facebook_groups/<group-name>/` (this is what the
 GitHub Actions workflow commits between runs). Pass `--output <folder>` to
 store images, videos, and metadata in a folder of your choice instead.
+
+### Incremental sync (Posts newer than)
+
+`download.py sync` does **not** ask Apify to re-scrape an entire group's history
+on every run. Instead, it uses the saved checkpoint in
+`metadata/sync_state.json` to send Apify a **Posts newer than** date filter
+(`onlyPostsNewerThan` in the Actor input).
+
+| Run | What the script sends to Apify |
+|---|---|
+| **First sync** for a group | No date filter — Apify scrapes all posts it can reach. |
+| **Later syncs** | `onlyPostsNewerThan` set to the checkpoint's newest post time **minus** the lookback window (default **72 hours**). |
+
+Example: if the last successful sync recorded a newest post at `2026-08-10T12:00:00Z`,
+the next sync sends Apify:
+
+```json
+{
+  "onlyPostsNewerThan": "2026-08-07T12:00:00Z"
+}
+```
+
+That 72-hour overlap is deliberate. It re-scrapes a short window before the
+checkpoint so delayed or out-of-order posts are not missed. On a **weekly**
+schedule, Apify therefore only needs to cover roughly the last **10 days**
+(7 days since the last run plus the 72-hour overlap), not the full group
+history.
+
+Two layers keep work and cost down:
+
+1. **Apify date filter** — limits how far back the Actor scrapes (fewer billed
+   posts, faster runs).
+2. **Local deduplication** — even if Apify returns posts you already have,
+   `sync_state.json` skips re-downloading known posts, photos, and videos by
+   their stable Facebook IDs.
+
+Use `--lookback-hours 168` to widen the overlap (for example, 7 days instead
+of 3). Use `--input-file actor-input.json` to merge other documented Apify Actor
+fields into the run (`resultsLimit`, a manual `onlyPostsNewerThan`, and so on).
+Values in the input file override the defaults computed by the script.
 
 ---
 
