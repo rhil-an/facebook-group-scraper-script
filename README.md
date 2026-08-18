@@ -215,6 +215,35 @@ Sync output defaults to `facebook_groups/<group-name>/` (this is what the
 GitHub Actions workflow commits between runs). Pass `--output <folder>` to
 store images, videos, and metadata in a folder of your choice instead.
 
+#### Keeping a group in scheduled sync
+
+To have GitHub Actions check a group again automatically, add that group's URL
+to `sync_groups.json`. The workflow reads every URL in this file and runs one
+`python download.py sync <group-url>` command for each one.
+
+The repository starts with a placeholder:
+
+```json
+[
+  "https://www.facebook.com/groups/replace-this-group-name"
+]
+```
+
+Replace the placeholder with the public group URL before enabling or running
+the workflow. Add more groups as additional items in the JSON array:
+
+```json
+[
+  "https://www.facebook.com/groups/first-group",
+  "https://www.facebook.com/groups/second-group"
+]
+```
+
+This list is required for **scheduled GitHub Actions syncs** only. A manual
+command such as `python download.py sync <group-url>` works without adding the
+group to `sync_groups.json`; as long as it uses the same output folder, it will
+still use that group's saved `metadata/sync_state.json` for an incremental sync.
+
 ### Incremental sync (Posts newer than)
 
 `download.py sync` does **not** ask Apify to re-scrape an entire group's history
@@ -283,8 +312,9 @@ GitHub-hosted runners start from a clean checkout every time.
    add a secret named `APIFY_TOKEN` containing your Apify API token
    (Apify Console → **Settings → API & Integrations**). Never commit the token
    itself.
-4. Edit the `GROUP_URL` value at the top of `.github/workflows/sync.yml` if you
-   want to sync a different group.
+4. Replace the placeholder in `sync_groups.json` with each public Facebook
+   group URL that GitHub Actions should check. For every later automated
+   re-scrape, make sure that group remains in this file.
 5. Trigger a first run manually from the **Actions** tab (**Facebook group
    sync → Run workflow**) to confirm the token and permissions work.
 
