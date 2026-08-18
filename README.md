@@ -1,6 +1,6 @@
-# Facebook Group Photo Downloader
+# Facebook Group Photo & Video Downloader
 
-Downloads photos from Facebook group posts using JSON data exported from the [Apify Facebook Groups Scraper](https://apify.com/apify/facebook-groups-scraper), then saves each image and a structured metadata log to your local device.
+Downloads photos and videos from Facebook group posts using JSON data exported from the [Apify Facebook Groups Scraper](https://apify.com/apify/facebook-groups-scraper), then saves each image, playable MP4, and a structured metadata log to your local device.
 
 ---
 
@@ -12,8 +12,8 @@ Downloads photos from Facebook group posts using JSON data exported from the [Ap
 
 This tool is a two-stage pipeline:
 
-1. **Scrape** — Use Apify's cloud-based Facebook Groups Scraper to extract post data (text, images, author info, timestamps) from any public Facebook group and export it as a JSON file.
-2. **Download** — Run the included Python script (`download.py`) against that JSON file to download every photo and produce a structured metadata log on your local device.
+1. **Scrape** — Use Apify's cloud-based Facebook Groups Scraper to extract post data (text, images, videos, author info, timestamps) from any public Facebook group and export it as a JSON file.
+2. **Download** — Run the included Python script (`download.py`) against that JSON file to download every photo and playable video, then produce a structured metadata log on your local device.
 
 ---
 
@@ -81,8 +81,8 @@ A minimal JSON input example (visible on the **Input** tab) looks like this:
 1. Click the **"Output"** tab (or **"Storage" → "Datasets"** in the left sidebar).
 2. Click **"Export"** and select **JSON** as the format.
 3. Save the file into a folder of your choice — one folder per group is
-   recommended. The downloaded images and metadata will be placed in that same
-   folder, next to the JSON file.
+   recommended. The downloaded images, videos, and metadata will be placed in
+   that same folder, next to the JSON file.
 
 The exported file will have a name like:
 
@@ -91,7 +91,7 @@ dataset_facebook-groups-scraper_YYYY-MM-DD_HH-MM-SS-mmm.json
 ```
 
 > **What data does the JSON contain?**  
-> Each entry in the array represents one post and includes: post text, post URL, author name and ID, timestamp, like/reaction/share/comment counts, top comments, and an `attachments` array with photo URLs, thumbnails, and dimensions.
+> Each entry in the array represents one post and includes: post text, post URL, author name and ID, timestamp, like/reaction/share/comment counts, top comments, and an `attachments` array with photo URLs, video stream metadata, thumbnails, and dimensions.
 
 ### Exported JSON Schema
 
@@ -137,7 +137,7 @@ Each item in the exported JSON array is a post object with the following fields:
 
 ---
 
-## Stage 2 — Downloading Photos Locally
+## Stage 2 — Downloading Photos and Videos Locally
 
 ### Prerequisites
 
@@ -167,14 +167,15 @@ Example:
 python download.py my-group/dataset_facebook-groups-scraper_YYYY-MM-DD_HH-MM-SS-mmm.json
 ```
 
-The downloaded `images/` and `metadata/` folders are created **next to the
-JSON file**, so the original dataset and everything scraped from it stay
-together in one place:
+The downloaded `images/`, `videos/`, and `metadata/` folders are created
+**next to the JSON file**, so the original dataset and everything scraped from
+it stay together in one place:
 
 ```
 my-group/
 ├── dataset_facebook-groups-scraper_....json
 ├── images/
+├── videos/
 └── metadata/
 ```
 
@@ -191,8 +192,9 @@ python download.py import my-group/dataset_facebook-groups-scraper_YYYY-MM-DD_HH
 ```
 
 The importer stores a per-group `metadata/sync_state.json`. Re-importing an
-export is safe: posts are identified by Facebook's stable `legacyId` and photos
-by their attachment ID, so already imported records are not downloaded again.
+export is safe: posts are identified by Facebook's stable `legacyId`, photos by
+their attachment ID, and videos by their Facebook video ID, so already imported
+records are not downloaded again.
 Keep each group's exports in its own folder — the state file belongs to one
 group, and importing a different group's dataset into the same folder is
 rejected.
@@ -218,23 +220,24 @@ the Actor's other supported options.
 
 Sync output defaults to `facebook_groups/<group-name>/` (this is what the
 GitHub Actions workflow commits between runs). Pass `--output <folder>` to
-store images and metadata in a folder of your choice instead.
+store images, videos, and metadata in a folder of your choice instead.
 
 ---
 
 ## Stage 3 — Scheduled syncs with GitHub Actions
 
 The repository ships with `.github/workflows/sync.yml`, which runs
-`python download.py sync` on a schedule and commits any new photos and the
-updated `sync_state.json` back to the repository. Committing the state file is
+`python download.py sync` on a schedule and commits any new photos, videos,
+and the updated `sync_state.json` back to the repository. Committing the state
+file is
 what lets each scheduled run continue from the previous checkpoint, since
 GitHub-hosted runners start from a clean checkout every time.
 
 ### Setup
 
 1. Push this repository to GitHub. A **private** repository is strongly
-   recommended, because scraped photos and post metadata contain real users'
-   content.
+   recommended, because scraped photos, videos, and post metadata contain real
+   users' content.
 2. `facebook_groups/` is gitignored so ordinary pushes stay code-only; the
    workflow force-adds it in CI. Optionally seed the checkpoint before the
    first scheduled run so it does not re-scrape the whole group:
@@ -289,30 +292,37 @@ my-group/
 │   ├── YYMMDD-Username-HHMM.jpg
 │   ├── YYMMDD-Username-HHMM-1.jpg
 │   └── ...
+├── videos/               ← downloaded videos (.mp4)
+│   ├── YYMMDD-Username-HHMM.mp4
+│   └── ...
 └── metadata/
-    ├── metadata.txt      ← append-only human-readable photo log
+    ├── metadata.txt      ← append-only human-readable post log
     ├── metadata.jsonl    ← one complete JSON post record per line
     └── sync_state.json   ← IDs, filenames, and incremental-sync checkpoint
 ```
 
 For **syncs** (no JSON file involved), output defaults to
-`facebook_groups/<group-name>/` with the same `images/` and `metadata/`
-layout. Both commands accept `--output <folder>` to choose any location.
+`facebook_groups/<group-name>/` with the same `images/`, `videos/`, and
+`metadata/` layout. Both commands accept `--output <folder>` to choose any
+location.
 
-### Image filename format
+### Filename format
+
+Photos and videos share the same readable base name:
 
 ```
-YYMMDD-<username>-HHMM.jpg
+YYMMDD-<username>-HHMM.jpg   ← photos
+YYMMDD-<username>-HHMM.mp4   ← videos
 ```
 
 If the readable base name collides, the post ID and a counter are appended (for
 example, `260623-John_Doe-1004-3474941406018807-1.jpg`). This keeps the original
-format for normal photos while making filenames stable across later syncs.
+format for normal media while making filenames stable across later syncs.
 
 ### Metadata file
 
 `metadata/metadata.txt` appends one block for each newly imported post with
-photos, so existing metadata is not overwritten. `metadata/metadata.jsonl`
+photos or videos, so existing metadata is not overwritten. `metadata/metadata.jsonl`
 contains the complete original post objects for direct use by an album or
 annotation application.
 
@@ -329,11 +339,11 @@ Caption     : This is the post caption.
 
 Photos (3 images saved):
   1. 260623-John_Doe-1004.jpg
-     Saved to : C:\...\facebook_groups\your.group\images\260623-John_Doe-1004.jpg
   2. 260623-John_Doe-1004-1.jpg
-     Saved to : C:\...\facebook_groups\your.group\images\260623-John_Doe-1004-1.jpg
   3. 260623-John_Doe-1004-2.jpg
-     Saved to : C:\...\facebook_groups\your.group\images\260623-John_Doe-1004-2.jpg
+
+Videos (1 file saved):
+  1. 260623-John_Doe-1004.mp4
 
 ============================================================
 POST #2
@@ -353,13 +363,17 @@ POST #2
 
 When an Apify post exposes a direct progressive video stream, the importer saves the
 actual `.mp4` under `videos/`, using the same readable date-author-time format as photos.
+Video attachments are detected from nested GraphQL fields such as
+`videoDeliveryLegacyFields`; the importer prefers HD over SD when both are present.
+Video thumbnails are **not** saved as photos.
+
 The stable Facebook video ID is stored in `metadata/sync_state.json["videos"]`, together
 with the parent post ID, source URL, source path, and local filename. Re-running the
 same import skips every known photo and video, so it does not create duplicate files.
 
 Facebook's video CDN links are temporary. Import a fresh Apify dataset immediately after
 the scrape finishes; if a stream URL has expired or is absent, the importer records it as
-skipped instead of substituting a static thumbnail.
+`videos_skipped` in the terminal summary instead of substituting a static thumbnail.
 
 ---
 
@@ -368,9 +382,9 @@ skipped instead of substituting a static thumbnail.
 - Only **public** Facebook groups can be scraped. Private groups require login credentials, which goes against Facebook's Terms of Service.
 - The **Date & Time** in `metadata.txt` and image filenames reflects the group post's top-level `time` field (its creation time), converted to your local timezone. This deliberately does not use a reshared post's `sharedPost.time`.
 - The script adds a **0.5-second delay** between downloads to avoid overloading CDN servers.
-- Photos that fail to download (non-200 HTTP response or network error) are counted as **skipped** and reported in the terminal summary.
+- Photos and videos that fail to download (non-200 HTTP response or network error) are counted as **skipped** and reported in the terminal summary (`photos_skipped`, `videos_skipped`).
 - Characters invalid in filenames (`/ \ : * ? " < > |`) are automatically stripped from usernames.
-- If you need to scrape data for multiple groups, run Apify separately for each group and export a separate JSON file per group. Put each export in its own folder and run the script once per JSON file — each folder holds one group's dataset, images, and metadata. Mixing two groups' datasets in one folder is rejected by the state file check.
+- If you need to scrape data for multiple groups, run Apify separately for each group and export a separate JSON file per group. Put each export in its own folder and run the script once per JSON file — each folder holds one group's dataset, images, videos, and metadata. Mixing two groups' datasets in one folder is rejected by the state file check.
 
 ---
 
