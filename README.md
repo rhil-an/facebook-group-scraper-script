@@ -201,6 +201,19 @@ rejected.
 
 ### Step 7: Run an automated Apify sync
 
+#### Find your Apify API token
+
+1. Sign in to the [Apify Console](https://console.apify.com/).
+2. In the left sidebar, open **Settings**.
+3. Select **API & Integrations**.
+4. Under **API tokens**, create a token if needed, or copy an existing token.
+
+Store the token in the `APIFY_TOKEN` environment variable or, for GitHub
+Actions, in a repository secret also named `APIFY_TOKEN`. Do not put a token in
+`sync_groups.json`, source code, documentation, or a Git commit. A personal
+token uses the owner account's Apify quota and billing; use a project-owned or
+scoped token when handing the project to another maintainer.
+
 Set your Apify API token in `APIFY_TOKEN`, then run:
 
 ```bash
@@ -317,6 +330,49 @@ GitHub-hosted runners start from a clean checkout every time.
    re-scrape, make sure that group remains in this file.
 5. Trigger a first run manually from the **Actions** tab (**Facebook group
    sync → Run workflow**) to confirm the token and permissions work.
+
+### Configure the automated schedule
+
+The workflow is configured in `.github/workflows/sync.yml`. Scheduled runs are
+currently disabled, so the workflow can only be started manually from GitHub's
+**Actions** tab.
+
+To make GitHub check the listed groups automatically:
+
+1. Confirm that every group you want to re-scrape is listed in
+   `sync_groups.json`. The workflow runs one sync for each URL in this file.
+2. Open `.github/workflows/sync.yml`.
+3. Remove the `#` characters from the `schedule:` and `cron:` lines near the
+   top of the file.
+4. Set the `cron` value to the day and time you want, then commit and push the
+   change to GitHub.
+5. Run **Actions → Facebook group sync → Run workflow** once to test the token,
+   group list, and repository write permissions before relying on the schedule.
+
+The enabled weekly schedule should look like this:
+
+```yaml
+on:
+  schedule:
+    - cron: "17 2 * * 1"
+  workflow_dispatch: {}
+```
+
+GitHub Actions cron schedules always use **UTC**, not your computer's local
+time. `"17 2 * * 1"` means every Monday at 02:17 UTC (10:17 AM in Malaysia,
+MYT/UTC+8).
+
+Common examples:
+
+| When to run | Cron value | Malaysia time (MYT) |
+|---|---|---|
+| Every Monday | `"17 2 * * 1"` | Monday, 10:17 AM |
+| Every Friday | `"0 18 * * 5"` | Saturday, 2:00 AM |
+| Monthly, on the 3rd | `"17 2 3 * *"` | 3rd of each month, 10:17 AM |
+
+To stop automatic runs without removing the workflow, add `#` back before the
+`schedule:` and `cron:` lines. Manual runs remain available through
+`workflow_dispatch`.
 
 ### Weekly or monthly?
 
